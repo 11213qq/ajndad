@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <base href="/">
+  <script>
+    const pageBase = document.querySelector("base");
+    if (location.protocol === "file:") pageBase.href = new URL(".", location.href).href;
+    else if (location.hostname.endsWith(".github.io") && /^\/yiyingari(?:\/|$)/.test(location.pathname)) pageBase.href = "/yiyingari/";
+  </script>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#082f45">
+  <meta name="robots" content="noindex">
+  <title>Sayfa bulunamadı · Yiyingari Balık Ekmek</title>
+  <link rel="icon" href="./assets/favicon.png" type="image/png">
+  <link rel="preload" as="image" href="./assets/sahil.webp" fetchpriority="high">
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/f5.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/f6.woff2" crossorigin>
+  <link rel="stylesheet" href="./assets/fonts.css">
+  <link rel="stylesheet" href="./assets/site.css"><link rel="stylesheet" href="./assets/brand.css">
+</head>
+<body>
+  <a class="yy-skip" href="#main">Ana içeriğe geç</a>
+  <header class="site-header" role="banner">
+    <div class="wrap top">
+      <a class="brand" href="./index.html" aria-label="Yiyingari ana sayfa">
+        <img src="./assets/logo.png" alt="Yiyingari" width="224" height="62">
+      </a>
+      <nav aria-label="Ana gezinme">
+        <a href="./index.html">Ana sayfa</a>
+        <a class="nav-cta" href="./menu.html">Menü <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+    </div>
+  </header>
+  <main class="not-found" id="main" tabindex="-1">
+    <div class="wrap nf-grid">
+      <div>
+        <h1>Sayfa bulunamadı</h1>
+        <div class="hero-actions">
+          <a class="btn-primary" href="./menu.html">Menüye bak <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
+          <a class="btn-outline" href="./index.html">Ana sayfa</a>
+        </div>
+      </div>
+      <figure class="hero-frame">
+        <img src="./assets/sahil.webp" alt="Balıkçı tekneleri ve Ege sahili" width="850" height="629">
+      </figure>
+    </div>
+  </main>
+</body>
+</html>
