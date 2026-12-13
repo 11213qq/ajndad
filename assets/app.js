@@ -42,7 +42,8 @@
   const fmtPlain = n => n.toLocaleString("tr-TR") + "\u00a0₺";
   const normalize = s => s.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i");
   const day = 86400000;
-  const apiOrigin = document.querySelector('meta[name="yiyingari-api-origin"]')?.content || "";
+  const apiOrigin = (document.querySelector('meta[name="yiyingari-api-origin"]')?.content || "").replace(/\/$/, "");
+  const staticHost = location.hostname.endsWith(".github.io") || !!window.YIYINGARI_STATIC_HOST;
 
   const store = {
     read(key, fallback) {
@@ -66,8 +67,10 @@
   }
 
   /* Masa Listem (Counter Ticket) */
-  let tray = store.read("tray", {});
+  const storedTray = store.read("tray", {});
+  let tray = Object.fromEntries(Object.entries(storedTray && typeof storedTray === "object" ? storedTray : {}).filter(([i, q]) => /^\d+$/.test(i) && products[Number(i)] && Number.isSafeInteger(q) && q > 0 && q <= 99));
   let trayPrefs = store.read("prefs", []);
+  if (!Array.isArray(trayPrefs)) trayPrefs = [];
   let splitPeople = 1;
   const prefOptions = ["Soğansız", "Bol limon", "Acı sos", "Ekstra yeşillik"];
 
@@ -99,14 +102,16 @@
   }
 
   function addToTray(index) {
-    if (products[index]?.available === false) return;
+    if (orderOutbox || !products[index] || products[index].available === false) return;
+    if ((tray[index] || 0) >= 99) { toast("En fazla 99 adet ekleyebilirsin"); return; }
     tray[index] = (tray[index] || 0) + 1;
     saveTray();
     toast(products[index].name + " masa listene eklendi");
   }
 
   function updateTrayQty(index, delta) {
-    const next = (tray[index] || 0) + delta;
+    if (orderOutbox || !products[index] || (delta > 0 && products[index].available === false)) return;
+    const next = Math.min(99, (tray[index] || 0) + delta);
     if (next <= 0) delete tray[index];
     else tray[index] = next;
     saveTray();
@@ -127,6 +132,7 @@
 
   /* MENU PAGE (/menu.html) */
   let menuCat = new URLSearchParams(location.search).get("cat") || "all";
+  if (!categories.some(c => c.id === menuCat)) menuCat = "all";
   let menuQuery = "";
   let menuSort = "default";
 
@@ -303,10 +309,12 @@
     const p = products[currentDetailIndex];
     if (!p) return;
     const text = `Yiyingari’de ${p.name} (${fmtPlain(p.price)}) — ${p.desc}`;
-    const url = location.origin + "/";
+    const url = new URL("./menu.html", location.href);
+    url.searchParams.set("cat", p.cat);
+    url.searchParams.set("urun", String(currentDetailIndex));
     if (navigator.share) {
-      try { await navigator.share({ title: p.name + " · Yiyingari", text, url }); return; }
-      catch { /* fall through to copy */ }
+      try { await navigator.share({ title: p.name + " · Yiyingari", text, url: url.href }); return; }
+      catch (err) { if (err.name === "AbortError") return; /* fall through to copy */ }
     }
     try { await navigator.clipboard.writeText(`${text} ${url}`); toast("Paylaşım mesajı kopyalandı"); }
     catch { toast(text); }
@@ -332,11 +340,13 @@
   const dialog = $("yy-dialog");
   const content = $("yy-content");
   let cleanup = () => {};
+  let activeDialog = "";
 
   function showDialog(title, markup) {
     if (!dialog) return;
     cleanup();
     cleanup = () => {};
+    activeDialog = title;
     $("yy-title").textContent = title;
     content.innerHTML = markup;
     if (!dialog.open) {
@@ -345,7 +355,7 @@
     }
   }
   dialog?.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
-  dialog?.addEventListener("close", () => { document.body.style.overflow = ""; cleanup(); cleanup = () => {}; });
+  dialog?.addEventListener("close", () => { if (dialog.open) return; document.body.style.overflow = ""; activeDialog = ""; clearTimeout(trayPollTimer); cleanup(); cleanup = () => {}; });
 
   /* Masa & Sipariş */
   const TABLE_COUNT = 100;
@@ -380,7 +390,8 @@
     }
   })();
 
-  let myOrders = store.read("orders", []).filter(o => o && o.id && o.token && o.created + day > Date.now());
+  const storedOrders = store.read("orders", []);
+  let myOrders = (Array.isArray(storedOrders) ? storedOrders : []).filter(o => o && o.id && o.token && o.created + day > Date.now());
   let orderOutbox = false;
   function saveMyOrders() { store.write("orders", myOrders.map(({ id, token, no, created }) => ({ id, token, no, created }))); }
 
@@ -447,18 +458,18 @@
   /* Masa Listem Modal */
   function openTrayModal() {
     async function poll() {
-      if (!dialog?.open || $("yy-title")?.textContent !== "Masa listem") return;
+      if (!dialog?.open || activeDialog !== "Masa listem") return;
       if (myOrders.length) {
         const statuses = () => JSON.stringify(myOrders.map(o => o.status));
         const before = statuses();
         await refreshMyOrders();
-        if (statuses() !== before && dialog.open && $("yy-title")?.textContent === "Masa listem") {
+        if (statuses() !== before && dialog.open && activeDialog === "Masa listem") {
           const box = content.querySelector(".order-box");
           if (box) { box.outerHTML = myOrdersMarkup(); bindOrderButtons(); }
           else renderTray();
         }
       }
-      trayPollTimer = setTimeout(poll, 8000);
+      if (dialog.open && activeDialog === "Masa listem") trayPollTimer = setTimeout(poll, 8000);
     }
 
     function bindOrderButtons() {
@@ -480,7 +491,8 @@
         b.disabled = true;
         try {
           await post(`/api/tables/${table}/call`, { type: b.dataset.call });
-          toast(b.dataset.call === "hesap" ? "Hesap isteğin iletildi" : "Garson masana geliyor");
+          toast(b.dataset.call === "hesap" ? "Hesap isteğin iletildi" : "Garson çağırma isteğin iletildi");
+          setTimeout(() => { if (b.isConnected) b.disabled = false; }, 30000);
         } catch (err) { toast(err.message); b.disabled = false; }
       });
       const change = content.querySelector("#table-change");
@@ -495,9 +507,11 @@
         : null;
       const entries = Object.entries(tray).map(([idx, qty]) => ({ index: Number(idx), qty, p: products[Number(idx)] })).filter(x => x.p);
       const table = getTable();
+      const hasUnavailable = entries.some(x => x.p.available === false);
       if (!entries.length) {
         showDialog("Masa listem", `
           <p>${myOrders.length ? "Bir şey daha istersen menüden ekleyip yeni sipariş gönderebilirsin." : "Masa listen boş. Menüde bir yemeğin yanındaki <strong>+</strong> ile başlayabilirsin."}</p>
+          ${tableMarkup(table)}
           ${myOrdersMarkup()}
           ${callButtonsMarkup(table)}
           <a class="yy-btn yy-primary" href="./menu.html">Menüye git</a>
@@ -546,8 +560,8 @@
           <span class="pref-title">Mutfağa not</span>
           <input id="order-note" type="text" maxlength="200" placeholder="Örn. biri az pişmiş olsun" value="${esc(store.read("note", ""))}">
         </label>
-        <button class="yy-btn yy-primary order-send" type="button" id="order-send" ${table ? "" : "disabled"}>
-          ${table ? `Siparişi gönder · Masa ${table}` : "Önce masa numaranı seç"}
+        <button class="yy-btn yy-primary order-send" type="button" id="order-send" ${table && !hasUnavailable && !orderOutbox ? "" : "disabled"}>
+          ${orderOutbox ? "Gönderiliyor..." : hasUnavailable ? "Tükenen ürünleri listeden çıkar" : table ? `Siparişi gönder · Masa ${table}` : "Önce masa numaranı seç"}
         </button>
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px">
           <button class="yy-btn" type="button" id="tray-copy">Listeyi kopyala</button>
@@ -563,10 +577,11 @@
       content.querySelector("#order-send").onclick = async () => {
         const btn = content.querySelector("#order-send");
         const tableNo = getTable();
-        if (!tableNo || orderOutbox) return;
+        if (!tableNo || orderOutbox || entries.some(x => x.p.available === false)) return;
         orderOutbox = true;
         btn.disabled = true;
         btn.textContent = "Gönderiliyor...";
+        content.querySelectorAll("button, input, select").forEach(el => { el.disabled = true; });
         try {
           const res = await post("/api/orders", {
             table: tableNo,
@@ -574,6 +589,7 @@
             prefs: trayPrefs,
             note: noteInput.value
           });
+          if (!res.id || !res.token || res.no == null) throw new Error("Sipariş onayı doğrulanamadı. Yeniden göndermeden önce ekibe danışın.");
           myOrders.push({ id: res.id, token: res.token, no: res.no, created: res.created, status: res.status, items: res.items, total: res.total, table: res.table });
           saveMyOrders();
           tray = {}; trayPrefs = []; splitPeople = 1;
@@ -585,7 +601,7 @@
           syncLivePrices();
         } finally {
           orderOutbox = false;
-          renderTray();
+          if (dialog.open && activeDialog === "Masa listem") renderTray();
         }
       };
       if (savedFocus) {
@@ -605,10 +621,12 @@
         store.write("prefs", trayPrefs);
         renderTray();
       });
-      content.querySelector("#tray-clear").onclick = () => { tray = {}; trayPrefs = []; splitPeople = 1; store.write("prefs", []); saveTray(); renderTray(); toast("Masa listesi temizlendi"); };
+      content.querySelector("#tray-clear").onclick = () => { tray = {}; trayPrefs = []; splitPeople = 1; store.write("prefs", []); store.write("note", ""); saveTray(); renderTray(); toast("Masa listesi temizlendi"); };
       content.querySelector("#tray-copy").onclick = async () => {
         const lines = ["Yiyingari Masa Listesi:"].concat(entries.map(({ qty, p }) => `• ${qty}× ${p.name} (${fmtPlain(p.price * qty)})`));
+        if (table) lines.push("Masa: " + table);
         if (trayPrefs.length) lines.push("Tercihler: " + trayPrefs.join(", "));
+        if (noteInput.value.trim()) lines.push("Not: " + noteInput.value.trim());
         lines.push(`Toplam: ${fmtPlain(total)}` + (splitPeople > 1 ? ` (${splitPeople} kişi · kişi başı ${fmtPlain(perPerson)})` : ""));
         try { await navigator.clipboard.writeText(lines.join("\n")); toast("Sipariş listesi kopyalandı"); }
         catch { toast("Ekranı doğrudan ekibe gösterebilirsin"); }
@@ -657,7 +675,8 @@
     `);
     content.querySelectorAll("[data-combo-idx]").forEach(b => b.onclick = () => openSuggestModal(Number(b.dataset.comboIdx)));
     content.querySelector("#suggest-add").onclick = () => {
-      combo.items.forEach(i => { tray[i] = (tray[i] || 0) + 1; });
+      if (orderOutbox || combo.items.some(i => products[i].available === false)) { toast("Öneride tükenen ürün var. Başka öneri seçebilirsin."); return; }
+      combo.items.forEach(i => { tray[i] = Math.min(99, (tray[i] || 0) + 1); });
       saveTray(); dialog.close(); toast(combo.title + " listene eklendi");
     };
     content.querySelector("#suggest-next").onclick = () => openSuggestModal();
@@ -754,7 +773,7 @@
       lists = [shuffle(pool("porsiyon", ans.taste))].filter(l => l.length);
       if (ans.style === "balik") note = "Izgarada kalamar ve midye yok; onun yerine tava porsiyon önerdik.";
     }
-    if (!lists.length) lists = [shuffle(pool("ekmek", "all"))];
+    if (!lists.length) return { items: [], note: "Seçimlerine uygun mevcut ürün bulunamadı. Başka seçeneklerle tekrar deneyebilirsin." };
     const sharedStyle = ans.style !== "ekmek";
     let mains = ans.hunger === "light" && sharedStyle ? Math.ceil(n / 2) : n;
     const picks = {};
@@ -794,12 +813,13 @@
       <div class="quiz-list">${items.map(x => { const p = products[x.i]; return `<div class="quiz-item"><img src="${images[p.img]}" alt="" width="52" height="52"><div><strong>${x.q} × ${p.name}</strong><small>${p.desc}</small></div><b>${fmtPlain(p.price * x.q)}</b></div>`; }).join("")}</div>
       <div class="quiz-total"><span>Tahmini toplam</span><span>${fmtPlain(total)}</span></div>
       <div class="quiz-actions">
-        <button class="yy-btn yy-primary" type="button" id="quiz-add">Masa listesine ekle</button>
+        <button class="yy-btn yy-primary" type="button" id="quiz-add" ${items.length ? "" : "disabled"}>Masa listesine ekle</button>
         <button class="yy-btn" type="button" id="quiz-again">Başka öner</button>
         <button class="yy-btn" type="button" id="quiz-restart">Baştan başla</button>
       </div>`);
     content.querySelector("#quiz-add").onclick = () => {
-      items.forEach(x => { tray[x.i] = (tray[x.i] || 0) + x.q; });
+      if (orderOutbox || !items.length || items.some(x => products[x.i].available === false)) { toast("Öneri artık mevcut değil. Başka öneri seç."); return; }
+      items.forEach(x => { tray[x.i] = Math.min(99, (tray[x.i] || 0) + x.q); });
       saveTray(); dialog.close(); toast("Öneri masa listene eklendi · Menüde görebilirsin");
     };
     content.querySelector("#quiz-again").onclick = () => showQuizResult(ans);
@@ -1059,16 +1079,21 @@
   async function syncLivePrices() {
     if (location.protocol === "file:") return;
     try {
-      const res = await fetch(window.YIYINGARI_STATIC_HOST ? "./snapshot/prices.json" : apiBase + "/api/prices", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!Array.isArray(data.items)) return;
+      let data;
+      try { data = await api("/api/prices", { cache: "no-store", timeout: 5000 }); }
+      catch { if (!staticHost) return; }
+      if (!Array.isArray(data?.items) && staticHost) {
+        const res = await fetch("./snapshot/prices.json", { cache: "no-store" });
+        if (!res.ok) return;
+        data = await res.json();
+      }
+      if (!Array.isArray(data?.items)) return;
       let changed = false;
       data.items.forEach(row => {
         const p = products[row.id];
         if (!p) return;
-        if (typeof row.price === "number" && row.price !== p.price) { p.price = row.price; changed = true; }
-        const avail = row.available !== false;
+        if (typeof row.price === "number" && Number.isFinite(row.price) && row.price >= 0 && row.price !== p.price) { p.price = row.price; changed = true; }
+        const avail = typeof row.available === "boolean" ? row.available : p.available !== false;
         if (p.available !== avail) { p.available = avail; changed = true; }
       });
       if (changed) saveTray();
@@ -1079,5 +1104,7 @@
   document.querySelectorAll("[data-mini-wheel]").forEach(el => { el.innerHTML = buildWheelSVG(); });
   saveTray();
   syncLivePrices();
+  const sharedItem = new URLSearchParams(location.search).get("urun");
+  if ($("menu-groups") && sharedItem !== null && /^\d+$/.test(sharedItem) && products[Number(sharedItem)]) openDetail(Number(sharedItem));
   if (location.hash === "#cark" && $("wheel-screen")) { history.replaceState(null, "", location.pathname + location.search); openWheelScreen(); }
 })();
